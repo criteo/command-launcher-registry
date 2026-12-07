@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -320,6 +321,141 @@ func TestRequireMaintainers_Precedence(t *testing.T) {
 			got, err := loadRequireMaintainers(t, tt.appName, tt.flag)
 			if tt.wantErr {
 				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	prefixes := func(ss ...string) []netip.Prefix {
+		var out []netip.Prefix
+		for _, s := range ss {
+			out = append(out, netip.MustParsePrefix(s))
+		}
+		return out
+	}
+	tests := []struct {
+		name    string
+		text    string
+		want    []netip.Prefix
+		wantErr string
+	}{
+		{name: "empty", text: "", want: nil},
+		{name: "blank", text: " , ", want: nil},
+		{name: "IPv4 CIDR", text: "10.0.0.0/8", want: prefixes("10.0.0.0/8")},
+		{name: "bare IPv4 is /32", text: "192.0.2.10", want: prefixes("192.0.2.10/32")},
+		{name: "bare IPv6 is /128", text: "2001:db8::1", want: prefixes("2001:db8::1/128")},
+		{name: "IPv6 CIDR", text: "2001:db8::/32", want: prefixes("2001:db8::/32")},
+		{name: "CIDR with host bits is masked", text: "10.1.2.3/8", want: prefixes("10.0.0.0/8")},
+		{name: "IPv4-mapped IPv6 address", text: "::ffff:192.0.2.10", want: prefixes("192.0.2.10/32")},
+		{name: "IPv4-mapped IPv6 CIDR", text: "::ffff:10.0.0.0/104", want: prefixes("10.0.0.0/8")},
+		{
+			name: "list with commas and spaces",
+			text: "10.0.0.0/8, 192.0.2.10 2001:db8::/32",
+			want: prefixes("10.0.0.0/8", "192.0.2.10/32", "2001:db8::/32"),
+		},
+		{name: "hostname", text: "10.0.0.0/8,proxy.example.com", wantErr: `"proxy.example.com"`},
+		{name: "bad prefix length", text: "10.0.0.0/33", wantErr: `"10.0.0.0/33"`},
+		{name: "IP with port", text: "192.0.2.10:8080", wantErr: `"192.0.2.10:8080"`},
+		{name: "IP with zone", text: "fe80::1%eth0", wantErr: `"fe80::1%eth0"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseTrustedProxies(tt.text)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, "invalid trusted_proxies entry "+tt.wantErr)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// loadTrustedProxies builds the viper instance for the app named appName,
+// binds a "--trusted-proxies" flag as the server command does, sets the flag
+// when flag is non-nil, and returns the loaded TrustedProxies.
+func loadTrustedProxies(t *testing.T, appName string, flag *string) ([]netip.Prefix, error) {
+	t.Helper()
+	branding.Init(appName)
+	t.Cleanup(func() { branding.Init("cola-registry") })
+
+	v := NewViper()
+	cmd := &cobra.Command{}
+	cmd.Flags().String("trusted-proxies", "", "")
+	if err := v.BindPFlag("trusted_proxies", cmd.Flags().Lookup("trusted-proxies")); err != nil {
+		t.Fatalf("bind flag: %v", err)
+	}
+	if flag != nil {
+		if err := cmd.Flags().Set("trusted-proxies", *flag); err != nil {
+			t.Fatalf("set flag: %v", err)
+		}
+	}
+
+	cfg, err := LoadWithViper(v)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.TrustedProxies, nil
+}
+
+func TestTrustedProxies_Precedence(t *testing.T) {
+	flag := func(s string) *string { return &s }
+	tests := []struct {
+		name    string
+		appName string
+		env     map[string]string
+		flag    *string
+		want    []netip.Prefix
+		wantErr bool
+	}{
+		{name: "default is empty", appName: "cola-registry", want: nil},
+		{
+			name: "env list", appName: "cola-registry",
+			env:  map[string]string{"COLA_REGISTRY_TRUSTED_PROXIES": "10.0.0.0/8, 192.0.2.10"},
+			want: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("192.0.2.10/32")},
+		},
+		{
+			name: "flag beats env", appName: "cola-registry",
+			env:  map[string]string{"COLA_REGISTRY_TRUSTED_PROXIES": "10.0.0.0/8"},
+			flag: flag("172.16.0.0/12"),
+			want: []netip.Prefix{netip.MustParsePrefix("172.16.0.0/12")},
+		},
+		{
+			name: "CDT prefix", appName: "cdt-registry",
+			env:  map[string]string{"CDT_REGISTRY_TRUSTED_PROXIES": "10.0.0.0/8"},
+			want: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		},
+		{
+			name: "CDT build ignores the COLA variable", appName: "cdt-registry",
+			env:  map[string]string{"COLA_REGISTRY_TRUSTED_PROXIES": "10.0.0.0/8"},
+			want: nil,
+		},
+		{
+			name: "invalid env entry is an error", appName: "cola-registry",
+			env:     map[string]string{"COLA_REGISTRY_TRUSTED_PROXIES": "10.0.0.0/8 lb.example.com"},
+			wantErr: true,
+		},
+		{
+			name: "invalid flag entry is an error", appName: "cola-registry",
+			flag:    flag("10.0.0.0/40"),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Clear both names so the caller's environment cannot leak in.
+			t.Setenv("COLA_REGISTRY_TRUSTED_PROXIES", "")
+			t.Setenv("CDT_REGISTRY_TRUSTED_PROXIES", "")
+			for k, val := range tt.env {
+				t.Setenv(k, val)
+			}
+			got, err := loadTrustedProxies(t, tt.appName, tt.flag)
+			if tt.wantErr {
+				assert.ErrorContains(t, err, "invalid trusted_proxies entry")
 				return
 			}
 			assert.NoError(t, err)

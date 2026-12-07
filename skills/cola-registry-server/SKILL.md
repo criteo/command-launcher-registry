@@ -111,6 +111,14 @@ These additional LDAP settings are available only via environment variables:
 
 Opt-in and independent of the server admins setting. When on, creating a package with `maintainers` missing or empty returns 400, and so does a package PUT with `"maintainers": []`. A PUT that omits `maintainers` keeps the stored list and is allowed. The 400 message says the server requires at least one maintainer. Existing packages with empty `maintainers` are left as they are (admin-only under ADR 0001) until they are backfilled. The startup log line `Required maintainers rule is on|off` shows the setting. In the CDT build the variable is `CDT_REGISTRY_REQUIRE_MAINTAINERS`.
 
+### Rate Limiting and Trusted Proxies
+
+| Flag | Env Var | Default | Description |
+|------|---------|---------|-------------|
+| `--trusted-proxies` | `COLA_REGISTRY_TRUSTED_PROXIES` | _(empty)_ | Reverse proxies trusted to set `X-Forwarded-For` and `X-Real-IP`: CIDRs or bare IPs, comma or space separated (e.g. `10.0.0.0/8, 192.0.2.10`). An invalid entry stops the server at startup |
+
+The server allows 100 requests per minute per client IP; a request over the limit gets 429 with `Retry-After: 60` and counts in `rate_limit_exceeded` of `/api/v1/metrics`. With the default empty list the client IP is the connection's peer address and forwarded headers are ignored. Behind a reverse proxy or load balancer, set the proxies' addresses, otherwise every client shares the proxy's single bucket. On a connection from a trusted proxy the server walks `X-Forwarded-For` right to left, skips trusted addresses and uses the first untrusted one, then falls back to `X-Real-IP`, then to the peer. This keeps out an address a client prepends only if the list holds proxy addresses alone (no range that also holds clients) and each trusted proxy appends its peer to `X-Forwarded-For` as a bare IP (the walk stops at an `ip:port` or `[v6]` entry) and overwrites or drops any `X-Real-IP` from the client. The startup log line `Forwarded headers are ignored|trusted` shows the setting. In the CDT build the variable is `CDT_REGISTRY_TRUSTED_PROXIES`.
+
 ## Storage URIs
 
 | Scheme | Example | Description |

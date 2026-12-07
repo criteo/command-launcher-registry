@@ -6,6 +6,22 @@ The top section is the next release. While it is not tagged, its heading says `U
 
 Entries up to `0.5.0-alpha` are taken from the GitHub releases, which listed the merged pull requests.
 
+## [Unreleased]
+
+### Added
+
+- Server setting `--trusted-proxies` / `COLA_REGISTRY_TRUSTED_PROXIES` (`CDT_REGISTRY_TRUSTED_PROXIES` in the CDT build): the reverse proxies and load balancers, as CIDRs or bare IPs, whose `X-Forwarded-For` and `X-Real-IP` the rate limiter reads. An invalid entry stops the server at startup. See README "Rate Limiting" ([#25](https://github.com/criteo/command-launcher-registry/issues/25)).
+
+### Changed
+
+- The rate limiter ignores `X-Forwarded-For` and `X-Real-IP` unless the connection comes from a trusted proxy, and then takes the right-most address that is not a trusted proxy ([#25](https://github.com/criteo/command-launcher-registry/issues/25)). **Upgrade note:** a deployment behind a load balancer or reverse proxy must set the trusted proxies, otherwise every client shares the proxy's single bucket of 100 requests per minute.
+
+### Fixed
+
+- The rate limiter keyed clients on address and port, so each new connection from the same host got a fresh bucket; it now keys on the IP address alone ([#25](https://github.com/criteo/command-launcher-registry/issues/25)).
+- Any caller could bypass the rate limit by sending a different `X-Forwarded-For` on each request ([#25](https://github.com/criteo/command-launcher-registry/issues/25)).
+- `rate_limit_exceeded` in `GET /api/v1/metrics` was always 0; it now counts every 429 ([#25](https://github.com/criteo/command-launcher-registry/issues/25)).
+
 ## [0.6.0-alpha] - Unreleased
 
 Role-based write access (ADR 0001). Read the [release notes](docs/release-notes/0.6.0-alpha.md) before upgrading: PUT, principal validation, audit logging and the duplicate-version status change for every deployment, even with roles off.
@@ -74,6 +90,7 @@ First release.
 - GitHub Actions build and release workflow, with versioned release binaries ([#3](https://github.com/criteo/command-launcher-registry/pull/3)–[#6](https://github.com/criteo/command-launcher-registry/pull/6), [#8](https://github.com/criteo/command-launcher-registry/pull/8)).
 - MIT license and README ([#7](https://github.com/criteo/command-launcher-registry/pull/7), [#9](https://github.com/criteo/command-launcher-registry/pull/9), [#11](https://github.com/criteo/command-launcher-registry/pull/11)).
 
+[Unreleased]: https://github.com/criteo/command-launcher-registry/compare/0.6.0-alpha...HEAD
 [0.6.0-alpha]: https://github.com/criteo/command-launcher-registry/compare/0.5.0-alpha...HEAD
 [0.5.0-alpha]: https://github.com/criteo/command-launcher-registry/compare/0.4.0-alpha...0.5.0-alpha
 [0.4.0-alpha]: https://github.com/criteo/command-launcher-registry/compare/0.3.0-alpha...0.4.0-alpha

@@ -70,6 +70,7 @@ func SetupFlags() {
 	ServerCmd.Flags().String("auth-custom-jwt-required-group", "", fmt.Sprintf("Required group for authorization (or %s)", ev("AUTH_CUSTOM_JWT_REQUIRED_GROUP")))
 	ServerCmd.Flags().Bool("require-maintainers", false, fmt.Sprintf("Reject packages created or updated with no maintainers (or %s)", ev("REQUIRE_MAINTAINERS")))
 	ServerCmd.Flags().String("admins", "", fmt.Sprintf("Server admins: users or groups, comma or space separated; a non-empty list turns role enforcement on (or %s)", ev("ADMINS")))
+	ServerCmd.Flags().String("trusted-proxies", "", fmt.Sprintf("Reverse proxies trusted to set X-Forwarded-For and X-Real-IP: CIDRs or IPs, comma or space separated; empty ignores those headers (or %s)", ev("TRUSTED_PROXIES")))
 
 	// Bind CLI flags to viper
 	v.BindPFlag("storage.uri", ServerCmd.Flags().Lookup("storage-uri"))
@@ -87,6 +88,7 @@ func SetupFlags() {
 	v.BindPFlag("auth.custom_jwt.required_group", ServerCmd.Flags().Lookup("auth-custom-jwt-required-group"))
 	v.BindPFlag("admins", ServerCmd.Flags().Lookup("admins"))
 	v.BindPFlag("require_maintainers", ServerCmd.Flags().Lookup("require-maintainers"))
+	v.BindPFlag("trusted_proxies", ServerCmd.Flags().Lookup("trusted-proxies"))
 }
 
 func runServer(cmd *cobra.Command, args []string) error {
@@ -112,6 +114,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	logEffectiveConfig(cfg, logger)
 	logRoleSettings(cfg, logger)
 	logRequireMaintainers(cfg, logger)
+	logTrustedProxies(cfg, logger)
 
 	// Parse storage URI
 	storageURI, err := cfg.GetParsedStorageURI()
@@ -242,4 +245,18 @@ func logRequireMaintainers(cfg *config.Config, logger *slog.Logger) {
 		msg = "Required maintainers rule is on: new packages and package updates need at least one maintainer"
 	}
 	logger.Info(msg, "require_maintainers", cfg.RequireMaintainers)
+}
+
+// logTrustedProxies logs whether the rate limiter trusts forwarded headers
+// and from which networks.
+func logTrustedProxies(cfg *config.Config, logger *slog.Logger) {
+	proxies := make([]string, 0, len(cfg.TrustedProxies))
+	for _, p := range cfg.TrustedProxies {
+		proxies = append(proxies, p.String())
+	}
+	msg := "Forwarded headers are ignored: no trusted proxies, the rate limiter keys on the connection's peer address"
+	if len(proxies) > 0 {
+		msg = "Forwarded headers are trusted from the trusted proxies: the rate limiter reads X-Forwarded-For and X-Real-IP on their connections"
+	}
+	logger.Info(msg, "trusted_proxies", proxies)
 }
