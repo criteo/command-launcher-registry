@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -28,6 +29,14 @@ type Config struct {
 	// create with missing or empty maintainers and a package PUT that sets
 	// maintainers to []. Independent of Admins; off by default.
 	RequireMaintainers bool `mapstructure:"require_maintainers"`
+
+	// TrustedProxies lists the networks of the reverse proxies and load
+	// balancers in front of the server, parsed from the "trusted_proxies"
+	// setting (CIDRs or bare IPs, comma- and/or whitespace-separated; a bare
+	// IP is a single-address network). The rate limiter reads
+	// X-Forwarded-For and X-Real-IP only on connections from these networks.
+	// Empty by default: forwarded headers are ignored.
+	TrustedProxies []netip.Prefix `mapstructure:"-"`
 }
 
 // ServerConfig holds server-specific configuration
@@ -100,6 +109,7 @@ func Load() (*Config, error) {
 	v.SetDefault("logging.format", "json")
 	v.SetDefault("admins", "")
 	v.SetDefault("require_maintainers", false)
+	v.SetDefault("trusted_proxies", "")
 
 	// Bind environment variables with prefix derived from branding (e.g., COLA_REGISTRY_)
 	v.SetEnvPrefix(branding.EnvPrefix())
@@ -108,10 +118,15 @@ func Load() (*Config, error) {
 
 	// Unmarshal into config struct
 	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
+	err := v.Unmarshal(&cfg)
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	cfg.Admins = principal.ParseList(v.GetString("admins"))
+	cfg.TrustedProxies, err = ParseTrustedProxies(v.GetString("trusted_proxies"))
+	if err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
 }
@@ -121,10 +136,15 @@ func Load() (*Config, error) {
 func LoadWithViper(v *viper.Viper) (*Config, error) {
 	// Unmarshal into config struct
 	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
+	err := v.Unmarshal(&cfg)
+	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	cfg.Admins = principal.ParseList(v.GetString("admins"))
+	cfg.TrustedProxies, err = ParseTrustedProxies(v.GetString("trusted_proxies"))
+	if err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
 }
@@ -152,6 +172,7 @@ func NewViper() *viper.Viper {
 	v.SetDefault("logging.format", "json")
 	v.SetDefault("admins", "")
 	v.SetDefault("require_maintainers", false)
+	v.SetDefault("trusted_proxies", "")
 
 	// Bind environment variables with prefix derived from branding (e.g., COLA_REGISTRY_)
 	v.SetEnvPrefix(branding.EnvPrefix())
@@ -198,6 +219,45 @@ func (c *Config) Validate() error {
 // list is non-empty and authentication is on (auth type is not "none").
 func (c *Config) RolesEnforced() bool {
 	return len(c.Admins) > 0 && c.Auth.Type != "none"
+}
+
+// ParseTrustedProxies parses the "trusted_proxies" setting: CIDRs or bare
+// IPs separated by commas, whitespace, or both. A bare IPv4 address is a /32
+// network and a bare IPv6 address a /128. An IPv4-mapped IPv6 address is
+// read as its IPv4 address. It returns nil for an empty setting and an
+// error naming the first entry that is neither an IP address nor a CIDR.
+func ParseTrustedProxies(text string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, entry := range principal.ParseList(text) {
+		prefix, err := parseTrustedProxy(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted_proxies entry %q: %w", entry, err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+func parseTrustedProxy(entry string) (netip.Prefix, error) {
+	if strings.Contains(entry, "/") {
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return netip.Prefix{}, fmt.Errorf("not a CIDR: %w", err)
+		}
+		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+		}
+		return prefix.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(entry)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("not an IP address or CIDR: %w", err)
+	}
+	if addr.Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("IP address must not have a zone")
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 // GetParsedStorageURI returns the parsed storage URI

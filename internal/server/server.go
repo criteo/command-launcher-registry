@@ -114,7 +114,8 @@ func (s *Server) Shutdown() error {
 // authenticator. Start serves it; tests can drive it in-process
 // (see the servertest package). cfg carries the settings that shape the
 // wiring: the server-admin list, in force only when cfg.RolesEnforced(),
-// and the required-maintainers rule (cfg.RequireMaintainers).
+// the required-maintainers rule (cfg.RequireMaintainers) and the trusted
+// proxies the rate limiter reads forwarded headers from (cfg.TrustedProxies).
 // The write audit lines go to auditLogger, everything else to logger.
 func NewHandler(cfg *config.Config, logger, auditLogger *slog.Logger, store storage.Store, authenticator auth.Authenticator) http.Handler {
 	indexHandler := handlers.NewIndexHandler(store, logger)
@@ -132,7 +133,10 @@ func NewHandler(cfg *config.Config, logger, auditLogger *slog.Logger, store stor
 
 	// Global middleware (applied to all routes)
 	router.Use(middleware.Logging(logger))
-	router.Use(middleware.NewRateLimiter(100)) // 100 req/min per IP
+	router.Use(middleware.NewRateLimiter(100, middleware.RateLimitOptions{ // 100 req/min per client IP
+		TrustedProxies: cfg.TrustedProxies,
+		OnLimited:      metricsHandler.IncrementRateLimitExceeded,
+	}))
 	router.Use(middleware.CORS())
 
 	// API v1 routes

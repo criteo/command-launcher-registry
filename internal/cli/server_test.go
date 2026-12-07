@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync"
@@ -178,5 +179,94 @@ func TestLogRequireMaintainers(t *testing.T) {
 		if line["level"] != "INFO" || !strings.HasPrefix(line["msg"].(string), wantMsg) || line["require_maintainers"] != on {
 			t.Errorf("on=%v: log line = %v, want INFO %q with require_maintainers=%v", on, line, wantMsg, on)
 		}
+	}
+}
+
+func TestServerFlags_TrustedProxies(t *testing.T) {
+	setupServerFlags()
+
+	flag := ServerCmd.Flags().Lookup("trusted-proxies")
+	if flag == nil {
+		t.Fatal("server command has no --trusted-proxies flag")
+	}
+	if !strings.Contains(flag.Usage, "COLA_REGISTRY_TRUSTED_PROXIES") {
+		t.Errorf("--trusted-proxies help = %q, want it to name COLA_REGISTRY_TRUSTED_PROXIES", flag.Usage)
+	}
+	if !strings.Contains(ServerCmd.Flags().FlagUsages(), "--trusted-proxies") {
+		t.Error("--help does not list --trusted-proxies")
+	}
+
+	load := func() ([]netip.Prefix, error) {
+		t.Helper()
+		cfg, err := config.LoadWithViper(v)
+		if err != nil {
+			return nil, err
+		}
+		return cfg.TrustedProxies, nil
+	}
+
+	// The steps run in order: once the flag is set it stays set.
+	t.Setenv("COLA_REGISTRY_TRUSTED_PROXIES", "")
+	if got, err := load(); err != nil || got != nil {
+		t.Errorf("default trusted proxies = %v, %v; want none", got, err)
+	}
+
+	t.Setenv("COLA_REGISTRY_TRUSTED_PROXIES", "10.0.0.0/8, 192.0.2.10 2001:db8::/32")
+	want := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("192.0.2.10/32"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
+	if got, err := load(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("trusted proxies from env = %v, %v; want %v", got, err, want)
+	}
+
+	t.Setenv("COLA_REGISTRY_TRUSTED_PROXIES", "10.0.0.0/8,lb.example.com")
+	if _, err := load(); err == nil || !strings.Contains(err.Error(), `"lb.example.com"`) {
+		t.Errorf("invalid entry from env: error = %v, want one naming \"lb.example.com\"", err)
+	}
+
+	if err := ServerCmd.Flags().Set("trusted-proxies", "172.16.0.0/12"); err != nil {
+		t.Fatalf("set --trusted-proxies: %v", err)
+	}
+	want = []netip.Prefix{netip.MustParsePrefix("172.16.0.0/12")}
+	if got, err := load(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("trusted proxies with flag and invalid env = %v, %v; want the flag's %v", got, err, want)
+	}
+}
+
+func TestLogTrustedProxies(t *testing.T) {
+	tests := []struct {
+		name    string
+		proxies []netip.Prefix
+		wantMsg string
+		want    []any
+	}{
+		{name: "none", wantMsg: "Forwarded headers are ignored", want: []any{}},
+		{
+			name:    "some",
+			proxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::1/128")},
+			wantMsg: "Forwarded headers are trusted",
+			want:    []any{"10.0.0.0/8", "2001:db8::1/128"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+			logTrustedProxies(&config.Config{TrustedProxies: tt.proxies}, logger)
+
+			var line map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+				t.Fatalf("decode log line %q: %v", buf.String(), err)
+			}
+			if line["level"] != "INFO" || !strings.HasPrefix(line["msg"].(string), tt.wantMsg) {
+				t.Errorf("log line = %v, want INFO starting %q", line, tt.wantMsg)
+			}
+			if !reflect.DeepEqual(line["trusted_proxies"], tt.want) {
+				t.Errorf("trusted_proxies = %v, want %v", line["trusted_proxies"], tt.want)
+			}
+		})
 	}
 }

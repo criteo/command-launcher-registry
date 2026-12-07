@@ -226,6 +226,9 @@ Flags:
                                    Default: 30
   --require-maintainers    Reject packages with no maintainers (see Required Maintainers)
                            Default: false
+  --trusted-proxies string Reverse proxies trusted to set X-Forwarded-For and X-Real-IP:
+                           CIDRs or IPs, comma or space separated (see Rate Limiting)
+                           Default: (empty, forwarded headers are ignored)
 ```
 
 ### Environment Variables
@@ -243,6 +246,7 @@ export COLA_REGISTRY_AUTH_TYPE=basic
 export COLA_REGISTRY_AUTH_USERS_FILE=./users.yaml  # Environment-only (no CLI flag)
 export COLA_REGISTRY_REQUIRE_MAINTAINERS=false
 export COLA_REGISTRY_ADMINS="alice, team-build"    # Server admins; turns role enforcement on
+export COLA_REGISTRY_TRUSTED_PROXIES="10.0.0.0/8"  # Proxies trusted for X-Forwarded-For (see Rate Limiting)
 ```
 
 The prefix follows the binary's branding: a build with `PREFIX=cdt` (`cdt-registry`) reads `CDT_REGISTRY_*` instead, for example `CDT_REGISTRY_ADMINS`.
@@ -337,6 +341,30 @@ When it is on:
 The startup log says `Required maintainers rule is on` or `off`. In the CDT build the variable is `CDT_REGISTRY_REQUIRE_MAINTAINERS`.
 
 Rollout: turn the rule on only once every automated client that creates packages passes maintainers (for CDT, after `release-v2` creates packages with `--maintainer`). Otherwise those clients can no longer create new packages.
+
+### Rate Limiting
+
+The server allows 100 requests per minute per client IP address. A request over the limit gets `429 Too Many Requests` with `Retry-After: 60`, and adds one to `rate_limit_exceeded` in `GET /api/v1/metrics`.
+
+By default the client IP is the address of the TCP connection's peer, and the `X-Forwarded-For` and `X-Real-IP` headers are ignored, since any caller can set them.
+
+**Behind a reverse proxy or load balancer**, every connection comes from the proxy, so all clients share the proxy's single bucket of 100 requests per minute. List the proxies' addresses so the server reads the client IP from the headers they set:
+
+```bash
+export COLA_REGISTRY_TRUSTED_PROXIES="10.0.0.0/8, 192.0.2.10"   # or --trusted-proxies
+```
+
+- Entries are CIDRs or bare IPs (a bare IPv4 address is a `/32`, a bare IPv6 address a `/128`), separated by commas, whitespace or both. An entry that is neither stops the server at startup.
+- The headers are read only when the connection's peer is in the list. The server walks `X-Forwarded-For` (all header lines, in order) from right to left, skips the trusted proxies, and uses the first address that is not trusted. If that yields nothing it uses `X-Real-IP`, then the peer. An address a client prepends to `X-Forwarded-For` itself is therefore skipped, provided every trusted proxy meets the requirements below.
+- List every proxy that can append to `X-Forwarded-For` (for example a CDN in front of the load balancer); an untrusted proxy in the chain becomes the client IP.
+
+**Requirements for trusted proxies.** If one is not met, a client can choose its own rate-limit key, or every client falls back to the proxy's bucket:
+
+- List only proxy addresses, never a range that also holds clients: a client inside a trusted range is treated as a proxy, and its own `X-Forwarded-For` and `X-Real-IP` are believed.
+- Each proxy appends the address of its own peer to `X-Forwarded-For` as a bare IP, not `ip:port` or `[v6]`. The walk stops at an entry that is not a bare IP and falls back to `X-Real-IP`, then the peer.
+- Each proxy overwrites or drops an `X-Real-IP` coming from the client. A proxy that sets only `X-Real-IP` and passes the client's `X-Forwarded-For` through unchanged lets the client choose its key.
+
+The startup log says `Forwarded headers are ignored` or `Forwarded headers are trusted` with the list. In the CDT build the variable is `CDT_REGISTRY_TRUSTED_PROXIES`.
 
 ### Storage URI
 
